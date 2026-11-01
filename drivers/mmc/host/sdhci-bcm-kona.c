@@ -9,7 +9,6 @@
 #include <linux/mmc/host.h>
 #include <linux/io.h>
 #include <linux/clk.h>
-#include <linux/regulator/consumer.h>
 #include <linux/of.h>
 #include <linux/mmc/slot-gpio.h>
 
@@ -41,6 +40,8 @@
 
 struct sdhci_bcm_kona_dev {
 	struct mutex	write_lock; /* protect back to back writes */
+	struct clk	*ahb_clk;
+	struct clk	*sleep_clk;
 };
 
 
@@ -48,6 +49,15 @@ static int sdhci_bcm_kona_sd_reset(struct sdhci_host *host)
 {
 	unsigned int val;
 	unsigned long timeout;
+
+	/* Reset the host controller by setting 'Software Reset for All' */
+	sdhci_reset(host, SDHCI_RESET_ALL);
+
+	if (sdhci_readb(host, SDHCI_SOFTWARE_RESET) & SDHCI_RESET_ALL)
+		dev_info(mmc_dev(host->mmc),
+			 "core reset stuck: CORECTRL=%#x CORESTAT=%#x\n",
+			 sdhci_readl(host, KONA_SDHOST_CORECTRL),
+			 sdhci_readl(host, KONA_SDHOST_CORESTAT));
 
 	/* This timeout should be sufficent for core to reset */
 	timeout = jiffies + msecs_to_jiffies(100);
@@ -175,6 +185,7 @@ static void sdhci_bcm_kona_init_74_clocks(struct sdhci_host *host,
 
 static const struct sdhci_ops sdhci_bcm_kona_ops = {
 	.set_clock = sdhci_set_clock,
+	.set_power = sdhci_set_power_and_bus_voltage,
 	.get_max_clock = sdhci_pltfm_clk_get_max_clock,
 	.get_timeout_clock = sdhci_pltfm_clk_get_max_clock,
 	.platform_send_init_74_clocks = sdhci_bcm_kona_init_74_clocks,
@@ -251,6 +262,22 @@ static int sdhci_bcm_kona_probe(struct platform_device *pdev)
 	if (ret) {
 		dev_err(dev, "Failed to enable core clock\n");
 		goto err_pltfm_free;
+	}
+
+	/* The AHB bus clock is optional on older bindings. */
+	kona_dev->ahb_clk = devm_clk_get_optional_enabled(dev, "ahb");
+	if (IS_ERR(kona_dev->ahb_clk)) {
+		ret = PTR_ERR(kona_dev->ahb_clk);
+		dev_err(dev, "Failed to get/enable AHB clock\n");
+		goto err_clk_disable;
+	}
+
+	/* The 32 kHz sleep clock is optional on older bindings. */
+	kona_dev->sleep_clk = devm_clk_get_optional_enabled(dev, "sleep");
+	if (IS_ERR(kona_dev->sleep_clk)) {
+		ret = PTR_ERR(kona_dev->sleep_clk);
+		dev_err(dev, "Failed to get/enable sleep clock\n");
+		goto err_clk_disable;
 	}
 
 	dev_dbg(dev, "non-removable=%c\n",

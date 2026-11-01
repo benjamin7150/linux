@@ -20,7 +20,15 @@ properties:
     maxItems: 1
 
   clocks:
-    maxItems: 1
+    minItems: 2
+    maxItems: 3
+
+  clock-names:
+    minItems: 2
+    items:
+      - const: sdio
+      - const: ahb
+      - const: sleep
 
   interrupts:
     maxItems: 1
@@ -42,7 +50,9 @@ examples:
     mmc@3f1a0000 {
         compatible = "brcm,kona-sdhci";
         reg = <0x3f1a0000 0x10000>;
-        clocks = <&master_ccu BCM281XX_MASTER_CCU_SDIO3>;
+        clocks = <&master_ccu BCM281XX_MASTER_CCU_SDIO3>,
+                 <&master_ccu BCM281XX_MASTER_CCU_SDIO3_AHB>;
+        clock-names = "sdio", "ahb";
         interrupts = <GIC_SPI 74 IRQ_TYPE_LEVEL_HIGH>;
     };
 ...
