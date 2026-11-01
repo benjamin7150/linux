@@ -22,7 +22,7 @@ properties:
     maxItems: 1
 
   ponkey:
-    $ref: /schemas/input/brcm.bcm590xx-ponkey.yaml
+    $ref: /schemas/input/brcm,bcm590xx-ponkey.yaml
 
   regulators:
     type: object
