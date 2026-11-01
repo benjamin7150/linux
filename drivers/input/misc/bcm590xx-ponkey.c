@@ -201,14 +201,14 @@ static int bcm590xx_ponkey_probe(struct platform_device *pdev)
 	if (pdev->dev.of_node) {
 		/* Set up button press debounce */
 		ret = of_property_read_u32(pdev->dev.of_node,
-					   "press-debounce-interval",
+					   "press-debounce-interval-ns",
 					   &ponkey->press_debounce_ns);
 		if (ret)
 			ponkey->press_debounce_ns = 100000000;  /* 100ms */
 
 		/* Set up button release debounce */
 		ret = of_property_read_u32(pdev->dev.of_node,
-					   "release-debounce-interval",
+					   "release-debounce-interval-ns",
 					   &ponkey->release_debounce_ns);
 		if (ret)
 			ponkey->release_debounce_ns = 100000000;  /* 100ms */
