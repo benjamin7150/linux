@@ -6,6 +6,8 @@
  * Author: Matt Porter <mporter@linaro.org>
  */
 
+#include <linux/bits.h>
+#include <linux/delay.h>
 #include <linux/err.h>
 #include <linux/i2c.h>
 #include <linux/init.h>
@@ -18,6 +20,17 @@
 #include <linux/slab.h>
 
 /* Under primary I2C address: */
+#define BCM590XX_REG_I2CCTRL1		0x10
+#define BCM590XX_I2CCTRL1_FIFOEMPTY	BIT(0)
+#define BCM590XX_REG_GPIOCTRL1		0x14
+#define BCM590XX_REG_GPIOCTRL2		0x15
+#define BCM590XX_REG_GPIOCTRL3		0x16
+#define BCM590XX_REG_WRLOCKKEY		0x18
+#define BCM590XX_REG_WRPROEN		0x19
+#define BCM590XX_WRLOCKKEY_VAL		0x38
+#define BCM590XX_WRPROEN_DIS_WR_PRO	BIT(0)
+#define BCM590XX_WRPROEN_PMU_UNLOCK	BIT(1)
+
 #define BCM590XX_REG_PMUID		0x1e
 
 #define BCM590XX_REG_PMUREV		0x1f
@@ -51,6 +64,13 @@ static const struct mfd_cell bcm59056_devs[] = {
 
 static bool bcm590xx_volatile_pri(struct device *dev, unsigned int reg)
 {
+	/*
+	 * The GPIO control registers must not be cached so that the
+	 * write-protection state and the PC3 mux can be verified.
+	 */
+	if (reg >= BCM590XX_REG_I2CCTRL1 && reg <= BCM590XX_REG_WRPROEN)
+		return true;
+
 	/*
 	 * IRQ registers are clear-on-read, make sure we don't cache them
 	 * so that they get read/cleared correctly
@@ -387,6 +407,101 @@ static int bcm590xx_parse_version(struct bcm590xx *bcm590xx)
 	return 0;
 }
 
+static int bcm590xx_pmu_read(struct bcm590xx *bcm590xx, unsigned int reg,
+			     unsigned int *val)
+{
+	int ret;
+
+	ret = regmap_read(bcm590xx->regmap_pri, reg, val);
+	if (ret)
+		dev_warn(bcm590xx->dev, "PMU read %#x failed: %d\n", reg, ret);
+	return ret;
+}
+
+static int bcm590xx_pmu_write(struct bcm590xx *bcm590xx, unsigned int reg,
+			      unsigned int val)
+{
+	int ret;
+
+	ret = regmap_write(bcm590xx->regmap_pri, reg, val);
+	if (ret)
+		dev_warn(bcm590xx->dev, "PMU write %#x=%#x failed: %d\n",
+			 reg, val, ret);
+	return ret;
+}
+
+/*
+ * The PMU has a small internal FIFO for register writes.  A read issued
+ * while the FIFO is still draining can return stale data, and back-to-back
+ * writes can overflow it.  Poll I2CCTRL1 before each access, as the vendor
+ * driver does.
+ */
+static void bcm590xx_pmu_wait_fifo(struct bcm590xx *bcm590xx)
+{
+	unsigned int val;
+	int i;
+
+	for (i = 0; i < 50; i++) {
+		if (!bcm590xx_pmu_read(bcm590xx, BCM590XX_REG_I2CCTRL1, &val) &&
+		    (val & BCM590XX_I2CCTRL1_FIFOEMPTY))
+			return;
+		usleep_range(1000, 2000);
+	}
+	dev_warn(bcm590xx->dev, "PMU FIFO did not drain\n");
+}
+
+static void bcm590xx_init_gpioctrl(struct bcm590xx *bcm590xx)
+{
+	struct device *dev = bcm590xx->dev;
+	unsigned int wrproen;
+	u32 val1, val2, val3;
+	bool has_val3;
+	int ret;
+
+	/*
+	 * The properties are one-cell u32 values.  of_property_read_u8()
+	 * would return the first byte of the big-endian cell, i.e. 0x00 for
+	 * <0x75>, so read them as u32 and truncate to the register width.
+	 */
+	ret = of_property_read_u32(dev->of_node, "brcm,gpioctrl1", &val1);
+	if (ret)
+		return;
+	ret = of_property_read_u32(dev->of_node, "brcm,gpioctrl2", &val2);
+	if (ret)
+		return;
+	has_val3 = !of_property_read_u32(dev->of_node, "brcm,gpioctrl3", &val3);
+	val1 &= 0xff;
+	val2 &= 0xff;
+	val3 &= 0xff;
+
+	bcm590xx_pmu_wait_fifo(bcm590xx);
+	bcm590xx_pmu_read(bcm590xx, BCM590XX_REG_WRPROEN, &wrproen);
+
+	/*
+	 * Match the vendor driver: only write the unlock key when write
+	 * protection is enabled and the PMU is still locked.  WRPROEN is
+	 * normally left at 0x1 (write protection disabled) by the
+	 * bootloader on these boards.
+	 */
+	if (!(wrproen & (BCM590XX_WRPROEN_DIS_WR_PRO |
+			 BCM590XX_WRPROEN_PMU_UNLOCK))) {
+		bcm590xx_pmu_write(bcm590xx, BCM590XX_REG_WRLOCKKEY,
+				   BCM590XX_WRLOCKKEY_VAL);
+		bcm590xx_pmu_wait_fifo(bcm590xx);
+		usleep_range(10000, 12000);
+	}
+
+	bcm590xx_pmu_write(bcm590xx, BCM590XX_REG_GPIOCTRL1, val1);
+	bcm590xx_pmu_wait_fifo(bcm590xx);
+	bcm590xx_pmu_write(bcm590xx, BCM590XX_REG_GPIOCTRL2, val2);
+	bcm590xx_pmu_wait_fifo(bcm590xx);
+	if (has_val3) {
+		bcm590xx_pmu_write(bcm590xx, BCM590XX_REG_GPIOCTRL3, val3);
+		bcm590xx_pmu_wait_fifo(bcm590xx);
+	}
+	msleep(100);
+}
+
 static int bcm590xx_i2c_probe(struct i2c_client *i2c_pri)
 {
 	struct bcm590xx *bcm590xx;
@@ -433,6 +548,8 @@ static int bcm590xx_i2c_probe(struct i2c_client *i2c_pri)
 	ret = bcm590xx_parse_version(bcm590xx);
 	if (ret)
 		goto err;
+
+	bcm590xx_init_gpioctrl(bcm590xx);
 
 	switch (bcm590xx->pmu_id) {
 	case BCM590XX_PMUID_BCM59054:
