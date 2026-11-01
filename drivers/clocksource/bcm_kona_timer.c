@@ -145,6 +145,7 @@ static u64 notrace kona_timer_clocksource_read(struct clocksource *cs)
 
 static struct clock_event_device kona_clockevent_timer = {
 	.name = "timer 1",
+	.rating = 250,
 	.features = CLOCK_EVT_FEAT_ONESHOT,
 	.set_next_event = kona_timer_set_next_event,
 	.set_state_shutdown = kona_timer_shutdown,
