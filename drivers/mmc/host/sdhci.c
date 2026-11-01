@@ -1736,6 +1736,14 @@ static bool sdhci_send_command(struct sdhci_host *host, struct mmc_command *cmd)
 	if (host->use_external_dma)
 		sdhci_external_dma_pre_transfer(host, cmd);
 
+	/*
+	 * The BCM4330 SDIO core can take longer than the default timeout to
+	 * answer CMD5 while the bus is being brought up; use the maximum
+	 * hardware timeout (1 s with a 1 MHz timeout clock).
+	 */
+	if (cmd->opcode == 5)
+		sdhci_writeb(host, 7, SDHCI_TIMEOUT_CONTROL);
+
 	sdhci_writew(host, SDHCI_MAKE_CMD(cmd->opcode, flags), SDHCI_COMMAND);
 
 	return true;
