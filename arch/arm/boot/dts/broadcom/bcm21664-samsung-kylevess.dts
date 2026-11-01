@@ -1,0 +1,602 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Device tree for the Samsung Galaxy Trend Lite (GT-S7390), codenamed
+ * "kylevess". This is a BCM21664 "Hawaii" board, very similar to the
+ * Galaxy Trend Plus (kylepro) but with 512 MB of RAM and a different
+ * set of sensors.
+ *
+ * Copyright (c) 2025 Artur Weber <aweber.kernel@gmail.com>
+ */
+
+/dts-v1/;
+
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/input.h>
+#include <dt-bindings/leds/common.h>
+
+#include "bcm21664.dtsi"
+
+/* The Trend Lite uses a single-core BCM21664A. */
+/delete-node/ &cpu1;
+
+/ {
+	model = "Samsung Galaxy Trend Lite (GT-S7390)";
+	compatible = "samsung,kylevess", "brcm,bcm21664";
+	chassis-type = "handset";
+
+	aliases {
+		serial0 = &uartb;   /* Bluetooth */
+		serial1 = &uartb2;  /* GPS */
+		serial2 = &uartb3;  /* Debug console */
+
+		mmc0 = &sdio2;  /* Internal storage */
+		mmc1 = &sdio1;  /* SD card */
+		mmc2 = &sdio3;  /* WiFi SDIO */
+	};
+
+	chosen {
+		stdout-path = "serial2:115200n8";
+	};
+
+	memory@80000000 {
+		device_type = "memory";
+		reg = <0x80000000 0x20000000>; /* 512 MB */
+	};
+
+	reserved-memory {
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+
+		secure_mem: secure-mem@9d800000 {
+			reg = <0x9d800000 0x100000>;
+			no-map;
+		};
+
+		mobicore: mobicore@9d900000 {
+			reg = <0x9d900000 0x300000>;
+			no-map;
+		};
+
+		/*
+		 * The bootloader sets up the DSI panel and scans out from
+		 * this buffer.  It reports a 0x180000 byte region through
+		 * bootloaderfb=0x9e980000,0x180000, but rounds the reserved
+		 * size up to 2 MB.
+		 */
+		simplefb: framebuffer@9e980000 {
+			reg = <0x9e980000 0x200000>;
+			no-map;
+		};
+	};
+
+	/* Buttons */
+	gpio-keys {
+		compatible = "gpio-keys";
+
+		key-home {
+			label = "Home";
+			gpios = <&gpio 10 GPIO_ACTIVE_LOW>;
+			linux,code = <KEY_HOMEPAGE>;
+		};
+	};
+
+	/* Touchkey LED */
+	led-touchkey {
+		compatible = "regulator-led";
+		vled-supply = <&gpldo3_reg>;
+		color = <LED_COLOR_ID_WHITE>;
+	};
+
+	/* USB switch */
+	i2c-musb {
+		#address-cells = <1>;
+		#size-cells = <0>;
+		compatible = "i2c-gpio";
+		sda-gpios = <&gpio 113 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+		scl-gpios = <&gpio 114 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+		i2c-gpio,delay-us = <2>;
+
+		musb@14 {
+			compatible = "richtek,rt8973a-muic";
+			reg = <0x14>;
+			interrupt-parent = <&gpio>;
+			interrupts = <56 IRQ_TYPE_LEVEL_HIGH>;
+
+			connector {
+				compatible = "samsung,usb-connector-11pin",
+					     "usb-b-connector";
+				label = "micro-USB";
+				type = "micro";
+
+				ports {
+					#address-cells = <1>;
+					#size-cells = <0>;
+
+					port@0 {
+						reg = <0>;
+
+						muic_to_usb: endpoint {
+							remote-endpoint = <&usb_to_muic>;
+						};
+					};
+				};
+			};
+		};
+	};
+
+	/*
+	 * WL_REG_ON is a reset line, not a supply: the BCM4330 is powered
+	 * from the always-on PMU rails.  Model it as a power sequence so the
+	 * card is held in reset until the SDHCI core is ready to send CMD5,
+	 * then released.
+	 */
+	wl_pwrseq: wl-pwrseq {
+		compatible = "mmc-pwrseq-simple";
+		reset-gpios = <&gpio 3 GPIO_ACTIVE_LOW>;
+		post-power-on-delay-ms = <500>;
+
+		pinctrl-names = "default";
+		pinctrl-0 = <&wl_reg_pins>;
+	};
+
+	/*
+	 * There is no switchable VMMC on this board, but the stock kernel
+	 * runs the WiFi SDIO bus at 3.0 V rather than 3.3 V.  This fixed
+	 * regulator is only a voltage constraint for the MMC core: it makes
+	 * the host select the same 2.9-3.0 V signalling range as the stock
+	 * kernel without actually controlling any power rail.
+	 */
+	wl_vmmc: regulator-wlan-vmmc {
+		compatible = "regulator-fixed";
+		regulator-name = "WL_VMMC";
+		regulator-min-microvolt = <3000000>;
+		regulator-max-microvolt = <3000000>;
+		regulator-always-on;
+	};
+
+	/* Framebuffer initialized by the bootloader */
+	framebuffer@9e980000 {
+		compatible = "simple-framebuffer";
+		reg = <0x9e980000 0x200000>;
+		width = <480>;
+		height = <800>;
+		stride = <(480 * 4)>;
+		format = "a8r8g8b8";
+		status = "okay";
+	};
+};
+
+&uartb {
+	status = "okay";
+	clock-frequency = <48000000>;
+
+	pinctrl-names = "default";
+	pinctrl-0 = <&uartb_pins>;
+
+	uart-has-rtscts;
+
+	bluetooth {
+		compatible = "brcm,bcm4330-bt";
+
+		shutdown-gpios = <&gpio 28 GPIO_ACTIVE_HIGH>;
+		device-wakeup-gpios = <&gpio 32 GPIO_ACTIVE_HIGH>;
+		host-wakeup-gpios = <&gpio 72 GPIO_ACTIVE_HIGH>;
+		reset-gpios = <&gpio 71 GPIO_ACTIVE_LOW>;
+		interrupt-parent = <&gpio>;
+		interrupts = <72 IRQ_TYPE_EDGE_FALLING>;
+		interrupt-names = "host-wakeup";
+	};
+};
+
+&uartb2 {
+	status = "okay";
+	clock-frequency = <26000000>;
+};
+
+&uartb3 {
+	status = "okay";
+	clock-frequency = <26000000>;
+};
+
+&usbotg {
+	vusb_d-supply = <&usbldo_reg>;
+	vusb_a-supply = <&iosr1_reg>;
+	vbus-supply = <&vbus_reg>;
+	dr_mode = "otg";
+	role-switch-default-mode = "peripheral";
+	usb-role-switch;
+	status = "okay";
+
+	port {
+		usb_to_muic: endpoint {
+			remote-endpoint = <&muic_to_usb>;
+		};
+	};
+};
+
+&usbphy {
+	status = "okay";
+};
+
+&bsc3 {
+	clock-frequency = <400000>;
+
+	pinctrl-0 = <&bsc3_pins>;
+	pinctrl-names = "default";
+
+	status = "okay";
+
+	accelerometer@18 {
+		compatible = "bosch,bma254";
+		reg = <0x18>;
+
+		/* TODO: mount-matrix */
+
+		interrupt-parent = <&gpio>;
+		interrupts = <92 IRQ_TYPE_EDGE_RISING>;
+
+		vdd-supply = <&tcxldo_reg>;
+		vddio-supply = <&iosr1_reg>;
+	};
+};
+
+&bsc4 {
+	clock-frequency = <400000>;
+
+	pinctrl-0 = <&bsc4_pins>;
+	pinctrl-names = "default";
+
+	status = "okay";
+
+	touchscreen@50 {
+		compatible = "imagis,ist3032b";
+		reg = <0x50>;
+
+		interrupt-parent = <&gpio>;
+		interrupts = <73 IRQ_TYPE_EDGE_FALLING>;
+
+		vdd-supply = <&gpldo2_reg>;
+		vddio-supply = <&gpldo2_reg>;
+
+		touchscreen-size-x = <480>;
+		touchscreen-size-y = <800>;
+	};
+};
+
+&keypad {
+	keypad,num-rows = <1>;
+	keypad,num-columns = <5>;
+
+	linux,keymap = <MATRIX_KEY(0x00, 0x01, KEY_VOLUMEDOWN)>,
+		       <MATRIX_KEY(0x00, 0x03, KEY_VOLUMEUP)>;
+
+	status = "okay";
+};
+
+&pmu_bsc {
+	/*
+	 * The vendor PMU BSC runs at 50 kHz.  The BCM590xx cannot keep up
+	 * with the 3.4 MHz high-speed mode: register writes are latched as
+	 * zero.  100 kHz matches the mainline BCM59056 reference board and
+	 * is the fastest speed the PMU is known to handle reliably.
+	 */
+	clock-frequency = <100000>;
+	status = "okay";
+
+	pmu: pmu@8 {
+		compatible = "brcm,bcm59054";
+		reg = <0x08>;
+		interrupt-parent = <&gpio>;
+		interrupts = <29 IRQ_TYPE_EDGE_FALLING>;
+
+		/*
+		 * Values from the vendor kylevess PMU initdata: mux PC3,
+		 * enable the PC3 function, and enable the PASR/GPIOCTRL3
+		 * bit used on this board.
+		 */
+		brcm,gpioctrl1 = <0x75>;
+		brcm,gpioctrl2 = <0x0e>;
+		brcm,gpioctrl3 = <0x02>;
+
+		ponkey {
+			compatible = "brcm,bcm59054-ponkey";
+			press-debounce-interval-ns = <100000000>;
+			release-debounce-interval-ns = <100000000>;
+		};
+
+		regulators {
+			rfldo_reg: rfldo {
+				regulator-min-microvolt = <1300000>;
+				regulator-max-microvolt = <3300000>;
+				regulator-always-on;
+			};
+
+			camldo1_reg: camldo1 {
+				regulator-min-microvolt = <1300000>;
+				regulator-max-microvolt = <3300000>;
+				regulator-always-on;
+			};
+
+			camldo2_reg: camldo2 {
+				regulator-min-microvolt = <1300000>;
+				regulator-max-microvolt = <3300000>;
+				regulator-always-on;
+			};
+
+			simldo1_reg: simldo1 {
+				regulator-min-microvolt = <1300000>;
+				regulator-max-microvolt = <3300000>;
+			};
+
+			simldo2_reg: simldo2 {
+				regulator-min-microvolt = <1300000>;
+				regulator-max-microvolt = <3300000>;
+			};
+
+			sdldo_reg: sdldo {
+				regulator-min-microvolt = <1300000>;
+				regulator-max-microvolt = <3300000>;
+			};
+
+			sdxldo_reg: sdxldo {
+				regulator-min-microvolt = <1300000>;
+				regulator-max-microvolt = <3300000>;
+			};
+
+			mmcldo1_reg: mmcldo1 {
+				regulator-min-microvolt = <1300000>;
+				regulator-max-microvolt = <3300000>;
+			};
+
+			mmcldo2_reg: mmcldo2 {
+				regulator-min-microvolt = <1300000>;
+				regulator-max-microvolt = <3300000>;
+			};
+
+			audldo_reg: audldo {
+				regulator-min-microvolt = <1300000>;
+				regulator-max-microvolt = <3300000>;
+				regulator-always-on;
+			};
+
+			usbldo_reg: usbldo {
+				regulator-min-microvolt = <1300000>;
+				regulator-max-microvolt = <3300000>;
+			};
+
+			micldo_reg: micldo {
+				regulator-min-microvolt = <1800000>;
+				regulator-max-microvolt = <1800000>;
+			};
+
+			vibldo_reg: vibldo {
+				regulator-min-microvolt = <1300000>;
+				regulator-max-microvolt = <3300000>;
+			};
+
+			gpldo1_reg: gpldo1 {
+				regulator-min-microvolt = <1200000>;
+				regulator-max-microvolt = <3300000>;
+			};
+
+			gpldo2_reg: gpldo2 {
+				/*
+				 * The vendor touchscreen driver programs this
+				 * rail to 3.0 V.  It is also the supply that
+				 * keeps the WiFi/BT combo powered, so use the
+				 * stock voltage instead of the 2.8 V boot
+				 * default.
+				 */
+				regulator-min-microvolt = <3000000>;
+				regulator-max-microvolt = <3000000>;
+			};
+
+			gpldo3_reg: gpldo3 {
+				regulator-min-microvolt = <1200000>;
+				regulator-max-microvolt = <3300000>;
+			};
+
+			tcxldo_reg: tcxldo {
+				/*
+				 * The vendor PMU init table programs
+				 * TCXLDOCTRL to 0xB8, i.e. 3.3 V.  The
+				 * bootloader leaves this TCXO rail at 1.8 V,
+				 * so force the stock voltage here.
+				 */
+				regulator-min-microvolt = <3300000>;
+				regulator-max-microvolt = <3300000>;
+				regulator-always-on;
+			};
+
+			lvldo1_reg: lvldo1 {
+				regulator-min-microvolt = <1000000>;
+				regulator-max-microvolt = <1800000>;
+			};
+
+			lvldo2_reg: lvldo2 {
+				regulator-min-microvolt = <1000000>;
+				regulator-max-microvolt = <1800000>;
+			};
+
+			vsr_reg: vsr {
+				regulator-min-microvolt = <860000>;
+				regulator-max-microvolt = <1800000>;
+			};
+
+			csr_reg: csr {
+				regulator-min-microvolt = <700000>;
+				regulator-max-microvolt = <1440000>;
+				regulator-always-on;
+			};
+
+			mmsr_reg: mmsr {
+				regulator-min-microvolt = <860000>;
+				regulator-max-microvolt = <1800000>;
+				regulator-always-on;
+			};
+
+			sdsr1_reg: sdsr1 {
+				regulator-min-microvolt = <860000>;
+				regulator-max-microvolt = <1800000>;
+				regulator-always-on;
+			};
+
+			sdsr2_reg: sdsr2 {
+				regulator-min-microvolt = <860000>;
+				regulator-max-microvolt = <1800000>;
+				regulator-always-on;
+			};
+
+			iosr1_reg: iosr1 {
+				regulator-min-microvolt = <860000>;
+				regulator-max-microvolt = <1800000>;
+				regulator-always-on;
+			};
+
+			iosr2_reg: iosr2 {
+				regulator-min-microvolt = <860000>;
+				regulator-max-microvolt = <1800000>;
+			};
+
+			vbus_reg: vbus {
+				regulator-min-microvolt = <5000000>;
+				regulator-max-microvolt = <5000000>;
+			};
+		};
+	};
+};
+
+/* SD card */
+&sdio1 {
+	max-frequency = <48000000>;
+
+	cd-gpios = <&gpio 91 (GPIO_ACTIVE_LOW | GPIO_PULL_UP)>;
+	vmmc-supply = <&sdldo_reg>;
+	vqmmc-supply = <&sdxldo_reg>;
+
+	pinctrl-0 = <&sd_width4_pins>;
+	pinctrl-names = "default";
+
+	status = "okay";
+};
+
+/* Internal storage */
+&sdio2 {
+	max-frequency = <52000000>;
+
+	keep-power-in-suspend;
+	non-removable;
+	bus-width = <8>;
+
+	pinctrl-0 = <&mmc0_width8_pins>;
+	pinctrl-names = "default";
+
+	status = "okay";
+};
+
+/* WiFi */
+&pinctrl {
+	/*
+	 * WL_REG_ON is GPIO 3.  The bootloader may leave the pad muxed to
+	 * another function, so claim it explicitly as GPIO before the
+	 * regulator drives it high.
+	 */
+	wl_reg_pins: wl-reg-pins {
+		pins = "gpio03";
+		function = "alt1";
+		bias-disable;
+	};
+
+	/*
+	 * UARTB0 is wired to the BCM4330 Bluetooth side.  The bootloader
+	 * normally leaves these pads muxed for the UART, but claim them
+	 * explicitly so the pinmux does not depend on the boot path.
+	 */
+	uartb_pins: uartb-pins {
+		ubtx-grp0 {
+			pins = "ubtx";
+			function = "alt1";
+			bias-disable;
+		};
+
+		ubrx-grp0 {
+			pins = "ubrx";
+			function = "alt1";
+			bias-pull-up;
+		};
+
+		ubctsn-grp0 {
+			pins = "ubctsn";
+			function = "alt1";
+			/*
+			 * CTS is active low.  A pull-down keeps the input
+			 * asserted (clear to send) if the BT RTS line is not
+			 * populated; the chip overrides it when connected.
+			 */
+			bias-pull-down;
+		};
+
+		ubrtsn-grp0 {
+			pins = "ubrtsn";
+			function = "alt1";
+			bias-pull-up;
+		};
+	};
+
+	/*
+	 * The vendor WiFi power-up code explicitly enables the input path
+	 * on MMC1CK (pad 0x3 instead of the 0xb left by the bootloader).
+	 * Keep the same configuration for the SDIO bus.
+	 */
+	wl_sdio_pins: wl-sdio-pins {
+		mmc1ck-grp0 {
+			pins = "mmc1ck";
+			function = "alt1"; /* MMC1CK */
+			bias-disable;
+			input-enable;
+		};
+
+		mmc1cmd-grp0 {
+			pins = "mmc1cmd";
+			function = "alt1"; /* MMC1CMD */
+			bias-pull-up;
+		};
+
+		mmc1dat-grp0 {
+			pins = "mmc1dat0", "mmc1dat1", "mmc1dat2", "mmc1dat3";
+			function = "alt1"; /* MMC1DATx */
+			bias-pull-up;
+		};
+	};
+};
+
+&sdio3 {
+	max-frequency = <48000000>;
+
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+	pinctrl-0 = <&wl_sdio_pins>;
+	pinctrl-names = "default";
+
+	bus-width = <4>;
+
+	vmmc-supply = <&wl_vmmc>;
+
+	mmc-pwrseq = <&wl_pwrseq>;
+
+	keep-power-in-suspend;
+	non-removable;
+
+	status = "okay";
+
+	wifi@1 {
+		compatible = "brcm,bcm4330-fmac", "brcm,bcm4329-fmac";
+		reg = <1>;
+
+		interrupt-parent = <&gpio>;
+		interrupts = <74 IRQ_TYPE_EDGE_FALLING>;
+		interrupt-names = "host-wake";
+	};
+};
