@@ -10,6 +10,7 @@
 #include <linux/platform_device.h>
 #include <linux/clk.h>
 #include <linux/io.h>
+#include <linux/moduleparam.h>
 #include <linux/slab.h>
 
 /* Hardware register offsets and field defintions */
@@ -88,6 +89,17 @@
 #define CONTROLLER_CODE			0x08 /* Controller codes are 0000_1xxxb */
 
 #define I2C_TIMEOUT			100 /* msecs */
+
+/*
+ * Some I2C slaves on Kona (notably the BCM590xx PMU) are only known to
+ * work when the register and data bytes are separated by the per-byte
+ * completion interrupt.  The vendor BSC driver keeps the TX FIFO disabled
+ * for those clients.  Default to the byte-at-a-time path; the FIFO path
+ * can be re-enabled with i2c_bcm_kona.tx_fifo=1 for experiments.
+ */
+static bool tx_fifo;
+module_param(tx_fifo, bool, 0644);
+MODULE_PARM_DESC(tx_fifo, "Use the TX FIFO for I2C writes (default: off)");
 
 /* Operations that can be commanded to the controller */
 enum bcm_kona_cmd_t {
@@ -463,6 +475,26 @@ static int bcm_kona_i2c_write_fifo(struct bcm_kona_i2c_dev *dev,
 	return 0;
 }
 
+/*
+ * Write a message one byte at a time, waiting for each byte to complete
+ * before queuing the next one.  This mirrors the vendor BSC driver's
+ * non-FIFO path and gives slaves that need a gap between the register
+ * address and the data byte time to process the address.
+ */
+static int bcm_kona_i2c_write_data(struct bcm_kona_i2c_dev *dev,
+				   struct i2c_msg *msg)
+{
+	int i, rc;
+
+	for (i = 0; i < msg->len; i++) {
+		rc = bcm_kona_i2c_write_byte(dev, msg->buf[i], 0);
+		if (rc < 0)
+			return rc;
+	}
+
+	return 0;
+}
+
 /* Send i2c address */
 static int bcm_kona_i2c_do_addr(struct bcm_kona_i2c_dev *dev,
 				     struct i2c_msg *msg)
@@ -655,9 +687,12 @@ static int bcm_kona_i2c_xfer(struct i2c_adapter *adapter,
 				goto xfer_send_stop;
 			}
 		} else {
-			rc = bcm_kona_i2c_write_fifo(dev, pmsg);
+			if (tx_fifo)
+				rc = bcm_kona_i2c_write_fifo(dev, pmsg);
+			else
+				rc = bcm_kona_i2c_write_data(dev, pmsg);
 			if (rc < 0) {
-				dev_err(dev->device, "write failure");
+				dev_err(dev->device, "write failure\n");
 				goto xfer_send_stop;
 			}
 		}
