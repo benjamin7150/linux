@@ -789,6 +789,15 @@ static int brcmf_sdio_htclk(struct brcmf_sdio *bus, bool on, bool pendok)
 
 	brcmf_dbg(SDIO, "Enter\n");
 
+	/* The BCM4330 firmware does not signal clock-available interrupts
+	 * over the OOB pad.  Stock bcmdhd forces pendok=false when built
+	 * with OOB_INTR_ONLY and polls for HT Avail instead.  Do the same,
+	 * otherwise the first access after the idle clock-off hangs in
+	 * CLK_PENDING forever.
+	 */
+	if (bus->sdiodev->bus_if->chip == BRCM_CC_4330_CHIP_ID)
+		pendok = false;
+
 	clkctl = 0;
 
 	if (bus->sr_enabled) {

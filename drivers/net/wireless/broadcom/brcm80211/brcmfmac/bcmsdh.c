@@ -146,12 +146,21 @@ int brcmf_sdiod_intr_register(struct brcmf_sdio_dev *sdiodev)
 			SDIO_CCCR_IEN_FUNC0;
 		brcmf_sdiod_func0_wb(sdiodev, SDIO_CCCR_IENx, data, &ret);
 
-		/* redirect, configure and enable io for interrupt signal */
-		data = SDIO_CCCR_BRCM_SEPINT_MASK | SDIO_CCCR_BRCM_SEPINT_OE;
-		if (pdata->oob_irq_flags & IRQF_TRIGGER_HIGH)
-			data |= SDIO_CCCR_BRCM_SEPINT_ACT_HI;
-		brcmf_sdiod_func0_wb(sdiodev, SDIO_CCCR_BRCM_SEPINT,
-				     data, &ret);
+		/* On BCM4330 the OOB pad is set up by the firmware using the
+		 * NVRAM sd_oobonly/sd_gpout/sd_gpval settings.  The SEPINT
+		 * CCCR register is not used (stock bcmdhd is built without
+		 * HW_OOB) and programming it here drives the pad idle low,
+		 * so no OOB edges are ever seen.
+		 */
+		if (sdiodev->bus_if->chip != BRCM_CC_4330_CHIP_ID) {
+			/* redirect, configure and enable io for interrupt signal */
+			data = SDIO_CCCR_BRCM_SEPINT_MASK |
+			       SDIO_CCCR_BRCM_SEPINT_OE;
+			if (pdata->oob_irq_flags & IRQF_TRIGGER_HIGH)
+				data |= SDIO_CCCR_BRCM_SEPINT_ACT_HI;
+			brcmf_sdiod_func0_wb(sdiodev, SDIO_CCCR_BRCM_SEPINT,
+					     data, &ret);
+		}
 		sdio_release_host(sdiodev->func1);
 	} else {
 		brcmf_dbg(SDIO, "Entering\n");
@@ -177,8 +186,11 @@ void brcmf_sdiod_intr_unregister(struct brcmf_sdio_dev *sdiodev)
 
 		pdata = &sdiodev->settings->bus.sdio;
 		sdio_claim_host(sdiodev->func1);
-		brcmf_sdiod_func0_wb(sdiodev, SDIO_CCCR_BRCM_SEPINT, 0, NULL);
-		brcmf_sdiod_func0_wb(sdiodev, SDIO_CCCR_IENx, 0, NULL);
+		if (sdiodev->bus_if->chip != BRCM_CC_4330_CHIP_ID) {
+			brcmf_sdiod_func0_wb(sdiodev, SDIO_CCCR_BRCM_SEPINT,
+					     0, NULL);
+			brcmf_sdiod_func0_wb(sdiodev, SDIO_CCCR_IENx, 0, NULL);
+		}
 		sdio_release_host(sdiodev->func1);
 
 		sdiodev->oob_irq_requested = false;
